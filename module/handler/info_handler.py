@@ -4,11 +4,27 @@ from module.base.base import ModuleBase
 from module.base.button import Button
 from module.base.timer import Timer
 from module.base.utils import *
-from module.exception import GameNotRunningError
+from module.exception import CampaignEnd, GameNotRunningError, ScriptEnd
 from module.handler.assets import *
 from module.logger import logger
+from module.ocr.ocr import Ocr
 from module.os_handler.assets import CLICK_SAFE_AREA as OS_CLICK_SAFE_AREA
 from module.ui_white.assets import POPUP_CANCEL_WHITE, POPUP_CONFIRM_WHITE, POPUP_SINGLE_WHITE
+
+# 低心情出击确认弹窗的正文区域, 例如:
+# 第二舰队中「卡辛」「博格」处于低心情状态, 强制出击将降低好感且获得经验减半
+LOW_EMOTION_OCR = {
+    'cn': Ocr([(350, 305, 880, 345), (350, 345, 880, 385)], lang='cnocr', name='低心情弹窗'),
+    'en': Ocr([(350, 305, 880, 345), (350, 345, 880, 385)], lang='cnocr', name='低心情弹窗'),
+    'jp': Ocr([(350, 305, 880, 345), (350, 345, 880, 385)], lang='jp', name='低心情弹窗'),
+    'tw': Ocr([(350, 305, 880, 345), (350, 345, 880, 385)], lang='tw', name='低心情弹窗'),
+}
+LOW_EMOTION_KEYWORDS = {
+    'cn': ('低心情', '强制出击'),
+    'tw': ('低心情', '強制出擊'),
+    'jp': ('低機嫌', '強行出撃'),
+    'en': ('low spirits', 'morale'),
+}
 
 
 def info_letter_preprocess(image):
@@ -181,15 +197,96 @@ class InfoHandler(ModuleBase):
 
         return appear
 
+    def _low_emotion_fleet_index(self, text):
+        """
+        从弹窗文字中识别低心情的舰队.
+
+        Args:
+            text (str): 低心情弹窗的 OCR 结果.
+
+        Returns:
+            int: 1 或 2.
+        """
+        text_lower = text.lower()
+        if '第二舰队' in text or '第二艦隊' in text or '第2艦隊' in text or '2nd fleet' in text_lower:
+            return 2
+        if '第一舰队' in text or '第一艦隊' in text or '第1艦隊' in text or '1st fleet' in text_lower:
+            return 1
+
+        # 弹窗中没有舰队编号时, 先按出击舰队设置推断(第一/第二舰队均为舰队槽位)
+        order = getattr(self.config, 'Fleet_FleetOrder', None)
+        if order == 'fleet1_standby_fleet2_all':
+            return 2
+        if order == 'fleet1_all_fleet2_standby':
+            return 1
+
+        # 再按本次任务最近一次扣心情的舰队推断
+        if self.emotion.last_fleet in (1, 2):
+            return self.emotion.last_fleet
+
+        # 最后按地图上显示的舰队槽位推断
+        index = getattr(self, 'fleet_show_index', 0)
+        if index in (1, 2):
+            return index
+        return 1
+
     def handle_combat_low_emotion(self):
-        if not self.emotion.is_ignore:
+        """
+        处理低心情出击确认弹窗.
+
+        `ignore` 模式下点击确定继续出击.
+        其他模式下说明本地心情估算有误: 点击取消, 将该舰队心情记录置 0 并结束当前任务,
+        之后由心情控制逻辑延迟任务等待心情恢复.
+
+        Raises:
+            ScriptEnd: 非 ignore 模式下识别到低心情弹窗时抛出.
+
+        Returns:
+            bool: 是否处理了弹窗.
+        """
+        if not self.appear(POPUP_CONFIRM, offset=self._popup_offset, interval=2) \
+                and not self.appear(POPUP_CANCEL, offset=self._popup_offset, interval=2):
             return False
 
-        result = self.handle_popup_confirm('IGNORE_LOW_EMOTION')
-        if result:
-            # Avoid clicking AUTO_SEARCH_MAP_OPTION_OFF
-            self.interval_reset(AUTO_SEARCH_MAP_OPTION_OFF)
-        return result
+        if self.emotion.is_ignore:
+            result = self.handle_popup_confirm('IGNORE_LOW_EMOTION')
+            if result:
+                # Avoid clicking AUTO_SEARCH_MAP_OPTION_OFF
+                self.interval_reset(AUTO_SEARCH_MAP_OPTION_OFF)
+            return result
+
+        # 蓝色确认弹窗有多种, 必须识别正文才能确定是低心情弹窗
+        server = self.config.SERVER
+        ocr = LOW_EMOTION_OCR.get(server, LOW_EMOTION_OCR['cn'])
+        keywords = LOW_EMOTION_KEYWORDS.get(server, LOW_EMOTION_KEYWORDS['cn'])
+        try:
+            text = ''.join(ocr.ocr(self.device.image))
+        except Exception as e:
+            logger.warning(f'低心情弹窗识别失败: {e}')
+            return False
+        if not any(keyword.lower() in text.lower() for keyword in keywords):
+            return False
+
+        index = self._low_emotion_fleet_index(text)
+        logger.warning(f'识别到低心情弹窗, 舰队: {index}, 内容: {text}')
+        logger.warning('本地心情估算有误, 将该队心情记录置 0, 结束当前任务等待心情恢复')
+        self.emotion.set_empty(index)
+        # 点击取消, 避免低心情强制出击
+        for _ in range(3):
+            self.device.click(POPUP_CANCEL)
+            self.device.sleep(0.5)
+            self.device.screenshot()
+            if not (self.appear(POPUP_CONFIRM, offset=self._popup_offset)
+                    and self.appear(POPUP_CANCEL, offset=self._popup_offset)):
+                break
+        # 撤退, 避免留在图内反复弹窗; 确认弹窗已消失, 否则撤退流程可能误点确定
+        if not (self.appear(POPUP_CONFIRM, offset=self._popup_offset)
+                and self.appear(POPUP_CANCEL, offset=self._popup_offset)):
+            try:
+                self.withdraw()
+            except CampaignEnd:
+                pass
+        raise ScriptEnd('心情控制')
 
     def handle_use_data_key(self):
         if not self.config.USE_DATA_KEY:

@@ -158,6 +158,8 @@ class Emotion:
         self.fleet_1 = FleetEmotion(self.config, fleet=1)
         self.fleet_2 = FleetEmotion(self.config, fleet=2)
         self.fleets = [self.fleet_1, self.fleet_2]
+        # 最近一次扣心情的舰队槽位(第一/第二舰队), 仅本次任务内存有效, 不写入配置
+        self.last_fleet = None
 
     @property
     def is_calculate(self):
@@ -281,6 +283,23 @@ class Emotion:
         fleet = self.fleets[fleet_index - 1]
         fleet.current -= self.reduce_per_battle
         self.total_reduced += self.reduce_per_battle
+        self.last_fleet = fleet_index
+        self.record()
+        self.show()
+
+    def set_empty(self, fleet_index):
+        """
+        将指定舰队的心情记录清零.
+
+        游戏弹出低心情出击警告时调用, 说明本地估算的心情值与实际不符.
+
+        Args:
+            fleet_index (int): 1 或 2.
+        """
+        self.update()
+        fleet = self.fleets[fleet_index - 1]
+        logger.warning(f'舰队 {fleet_index} 实际心情低于估算值, 记录心情由 {fleet.current} 置为 0')
+        fleet.current = 0
         self.record()
         self.show()
 
