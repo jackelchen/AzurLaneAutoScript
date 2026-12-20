@@ -26,4 +26,5 @@ class Freebies(ModuleBase):
             logger.hr('Supply pack', level=1)
             SupplyPack_250814(self.config, self.device).run()
 
-        self.config.task_delay(server_update=True)
+        # 每天检查两次, 避免 00:00 商店刚刷新时扫描失败后要等到次日
+        self.config.task_delay(server_update=['00:00', '12:15'])
