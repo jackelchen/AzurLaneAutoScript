@@ -225,6 +225,11 @@ class MapOperation(MysteryHandler, FleetPreparation, Retirement, FastForwardHand
                 if self.handle_combat_low_emotion():
                     continue
 
+                # 作战委托面板, 该关卡被作战委托占用
+                if self.handle_os_commission_panel():
+                    campaign_timer.reset()
+                    continue
+
                 # Urgent commission
                 if self.handle_urgent_commission(drop=drop):
                     continue

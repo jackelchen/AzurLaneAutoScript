@@ -26,6 +26,39 @@ LOW_EMOTION_KEYWORDS = {
     'en': ('low spirits', 'morale'),
 }
 
+# 「作战委托进行中」信息提示弹窗, 例如:
+# 正在进行关卡战争领主的作战委托, 请等待作战委托完成
+# 点击「查看委托」可打开作战委托面板, 领取已完成委托的奖励
+OS_COMMISSION_OCR = {
+    'cn': Ocr([(350, 310, 930, 348), (350, 348, 930, 386)], lang='cnocr', name='作战委托提示'),
+    'en': Ocr([(350, 310, 930, 348), (350, 348, 930, 386)], lang='cnocr', name='作战委托提示'),
+    'jp': Ocr([(350, 310, 930, 348), (350, 348, 930, 386)], lang='jp', name='作战委托提示'),
+    'tw': Ocr([(350, 310, 930, 348), (350, 348, 930, 386)], lang='tw', name='作战委托提示'),
+}
+OS_COMMISSION_KEYWORDS = {
+    'cn': ('作战委托',),
+    'tw': ('作戰委託',),
+    'jp': ('作戦委託',),
+    'en': ('commission',),
+}
+# 作战委托面板标题区域, 用于确认面板已打开
+OS_COMMISSION_TITLE_OCR = {
+    'cn': Ocr((260, 128, 680, 178), lang='cnocr', name='作战委托面板'),
+    'en': Ocr((260, 128, 680, 178), lang='cnocr', name='作战委托面板'),
+    'jp': Ocr((260, 128, 680, 178), lang='jp', name='作战委托面板'),
+    'tw': Ocr((260, 128, 680, 178), lang='tw', name='作战委托面板'),
+}
+# 按钮区域按 1280x720 实测坐标
+OS_COMMISSION_CLAIM_AREA = (552, 532, 725, 590)  # 领取奖励按钮(橙色)
+OS_COMMISSION_VIEW = Button(
+    area=(700, 480, 880, 542), color=(0, 0, 0), button=(700, 480, 880, 542), name='OS_COMMISSION_VIEW')
+OS_COMMISSION_CLAIM = Button(
+    area=OS_COMMISSION_CLAIM_AREA, color=(0, 0, 0), button=OS_COMMISSION_CLAIM_AREA, name='OS_COMMISSION_CLAIM')
+OS_COMMISSION_REWARD_CONFIRM = Button(
+    area=(771, 592, 919, 650), color=(0, 0, 0), button=(771, 592, 919, 650), name='OS_COMMISSION_REWARD_CONFIRM')
+OS_COMMISSION_PANEL_CLOSE = Button(
+    area=(927, 123, 997, 178), color=(0, 0, 0), button=(927, 123, 997, 178), name='OS_COMMISSION_PANEL_CLOSE')
+
 
 def info_letter_preprocess(image):
     """
@@ -287,6 +320,111 @@ class InfoHandler(ModuleBase):
             except CampaignEnd:
                 pass
         raise ScriptEnd('心情控制')
+
+    def _os_commission_claim_enabled(self):
+        """
+        委托面板的「领取奖励」按钮为橙色, 未完成时的「终止作战」为红色.
+
+        Returns:
+            bool: 是否可以领取奖励.
+        """
+        r, g, b = get_color(self.device.image, OS_COMMISSION_CLAIM_AREA)
+        # 橙色 G 高且 B 低; 红色 G 明显更低, 用 G-B 差值区分, 避免误点「终止作战」
+        return r > 200 and g > 150 and b < 120 and (g - b) > 50
+
+    def _os_commission_panel_open(self):
+        """
+        Returns:
+            bool: 作战委托面板是否已打开.
+        """
+        # 先用右上角关闭按钮的红色做廉价判断, 避免每帧都跑 OCR
+        r, g, b = get_color(self.device.image, OS_COMMISSION_PANEL_CLOSE.area)
+        if not (r > 200 and g < 140 and b < 140):
+            return False
+
+        server = self.config.SERVER
+        ocr = OS_COMMISSION_TITLE_OCR.get(server, OS_COMMISSION_TITLE_OCR['cn'])
+        keywords = OS_COMMISSION_KEYWORDS.get(server, OS_COMMISSION_KEYWORDS['cn'])
+        try:
+            text = ocr.ocr(self.device.image)
+        except Exception as e:
+            logger.warning(f'作战委托面板识别失败: {e}')
+            return False
+        return any(keyword.lower() in text.lower() for keyword in keywords)
+
+    def handle_os_commission_panel(self):
+        """
+        处理作战委托面板.
+
+        面板直接出现在关卡选择或进入关卡时, 说明该关卡被作战委托占用.
+        委托已完成则领取奖励并关闭面板, 未完成则关闭面板后延迟重试.
+
+        Returns:
+            bool: 是否处理了面板.
+        """
+        if not self._os_commission_panel_open():
+            return False
+
+        if not self._os_commission_claim_enabled():
+            # 未完成时底部按钮为「终止作战」, 关闭面板后等待 5 分钟重新尝试
+            logger.info('作战委托尚未完成, 关闭面板并等待 5 分钟后重试')
+            self.device.click(OS_COMMISSION_PANEL_CLOSE)
+            self.device.sleep(1)
+            self.device.screenshot()
+            self.config.task_delay(minute=5)
+            raise ScriptEnd('作战委托未完成')
+
+        logger.info('领取作战委托奖励')
+        self.device.click(OS_COMMISSION_CLAIM)
+        self.device.sleep(1.5)
+        self.device.screenshot()
+        # 合计获得奖励弹窗, 点击确定领取
+        self.device.click(OS_COMMISSION_REWARD_CONFIRM)
+        self.device.sleep(1.5)
+        self.device.screenshot()
+
+        # 关闭作战委托面板, 回到地图
+        if self._os_commission_panel_open():
+            self.device.click(OS_COMMISSION_PANEL_CLOSE)
+            self.device.sleep(1)
+            self.device.screenshot()
+        return True
+
+    def handle_os_commission_notice(self):
+        """
+        处理「作战委托进行中」信息提示弹窗.
+
+        作战委托完成后再次进入对应关卡才会弹出此提示, 此时点击「查看委托」
+        打开作战委托面板, 再交给 handle_os_commission_panel() 处理.
+
+        Returns:
+            bool: 是否处理了弹窗.
+        """
+        if not self.appear(POPUP_CANCEL, offset=self._popup_offset, interval=2):
+            return False
+
+        server = self.config.SERVER
+        ocr = OS_COMMISSION_OCR.get(server, OS_COMMISSION_OCR['cn'])
+        keywords = OS_COMMISSION_KEYWORDS.get(server, OS_COMMISSION_KEYWORDS['cn'])
+        try:
+            text = ''.join(ocr.ocr(self.device.image))
+        except Exception as e:
+            logger.warning(f'作战委托提示识别失败: {e}')
+            return False
+        if not any(keyword.lower() in text.lower() for keyword in keywords):
+            return False
+
+        logger.info(f'作战委托进行中, 打开委托面板处理: {text}')
+        self.device.click(OS_COMMISSION_VIEW)
+        self.device.sleep(1.5)
+        self.device.screenshot()
+
+        if not self._os_commission_panel_open():
+            logger.warning('未能打开作战委托面板')
+            return True
+
+        self.handle_os_commission_panel()
+        return True
 
     def handle_use_data_key(self):
         if not self.config.USE_DATA_KEY:

@@ -483,6 +483,11 @@ class UI(InfoHandler):
         # Research popup, lost connection popup
         if self.handle_popup_confirm("UI_ADDITIONAL"):
             return True
+        # 作战委托进行中提示/面板, 领取已完成委托的奖励
+        if self.handle_os_commission_notice():
+            return True
+        if self.handle_os_commission_panel():
+            return True
         if self.handle_urgent_commission():
             return True
 
